@@ -385,8 +385,9 @@
   }
 
   // ---------- Draw one frame ----------
+  let rafId = 0;
   function frame(now) {
-    requestAnimationFrame(frame);
+    rafId = document.hidden ? 0 : requestAnimationFrame(frame);
     const W = window.innerWidth, H = window.innerHeight;
     const t = (now - startTime) / 1000;
     const motion = calib && !calib.done ? 0 : reduceMotion ? 0.2 : 1;   // hold still during set-up
@@ -732,6 +733,23 @@
     if (fadeIn > 0) { ctx.fillStyle = `rgba(0,0,0,${fadeIn})`; ctx.fillRect(S.x, S.y, S.w, S.h); }
   }
 
+  const controls = document.getElementById("controls");
+  const btnReplay = document.getElementById("btn-replay");
+  const btnSave = document.getElementById("btn-save");
+  const btnTheme = document.getElementById("btn-theme");
+  const btnPhoto = document.getElementById("btn-photo");
+  let controlsTimer = 0;
+
+  function wakeControls() {
+    if (!controls) return;
+    controls.classList.remove("is-hidden");
+    clearTimeout(controlsTimer);
+    if (!image) return;
+    controlsTimer = setTimeout(() => {
+      if (controls && !controls.matches(":hover, :focus-within")) controls.classList.add("is-hidden");
+    }, 2800);
+  }
+
   // ---------- Loading photos ----------
   function load(src, newSettings) {
     const img = new Image();
@@ -739,8 +757,12 @@
       image = img;
       if (newSettings) settings = newSettings;
       startTime = performance.now();
+      if (btnReplay) btnReplay.hidden = false;
+      if (btnSave) btnSave.hidden = false;
       build();
+      wakeControls();
     };
+    img.onerror = () => showToast("Could not load that image. Please try another file.");
     img.src = src;
   }
 
@@ -751,7 +773,12 @@
   const showToast = (html) => { toast.innerHTML = html; toast.hidden = !html; };
 
   function loadFile(file) {
-    if (!file || !file.type.startsWith("image/")) return;
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      showToast("Please choose a valid image file (PNG, JPG, WebP, etc.).");
+      setTimeout(() => { if (!calib) showToast(""); }, 4000);
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       // A new photo: keep the wind/clothing defaults, but eyes and hand are unknown until set up.
@@ -763,8 +790,16 @@
     };
     reader.readAsDataURL(file);
   }
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
   window.addEventListener("dragover", (e) => e.preventDefault());
-  window.addEventListener("drop", (e) => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+  window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) document.body.classList.remove("dragging"); });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove("dragging");
+    loadFile(e.dataTransfer.files[0]);
+  });
   const picker = document.getElementById("picker");
   if (picker) picker.addEventListener("change", () => loadFile(picker.files[0]));
 
@@ -810,28 +845,49 @@
   window.addEventListener("pointermove", (e) => setMouse(e.clientX, e.clientY));
   document.addEventListener("pointerleave", () => { mouse.active = false; });
   window.addEventListener("blur", () => { mouse.active = false; });
+  function toggleTheme() {
+    theme = theme === "dark" ? "paper" : "dark";
+    localStorage.setItem("ascii-theme", theme);
+    applyTheme();
+  }
+  function saveFrame() {
+    const dpr = canvas.width / window.innerWidth;
+    const out = document.createElement("canvas");
+    out.width = Math.round(stage.w * dpr); out.height = Math.round(stage.h * dpr);
+    out.getContext("2d").drawImage(canvas, stage.x * dpr, stage.y * dpr, out.width, out.height, 0, 0, out.width, out.height);
+    const a = document.createElement("a");
+    a.download = "animated-ascii-portrait.png"; a.href = out.toDataURL("image/png"); a.click();
+  }
+  if (btnTheme) btnTheme.addEventListener("click", toggleTheme);
+  if (btnPhoto && picker) btnPhoto.addEventListener("click", () => picker.click());
+  if (btnReplay) btnReplay.addEventListener("click", () => { startTime = performance.now(); });
+  if (btnSave) btnSave.addEventListener("click", saveFrame);
+  if (controls) {
+    controls.addEventListener("scroll", wakeControls, { passive: true });
+    controls.addEventListener("mouseleave", wakeControls);
+  }
+
+  window.addEventListener("pointermove", wakeControls, { passive: true });
   window.addEventListener("pointerdown", (e) => {
-    if (e.target.closest && e.target.closest("#welcome, #toast pre")) return;
+    wakeControls();
+    if (e.target.closest && e.target.closest("#welcome, #toast pre, #controls")) return;
     if (calib && calib.done) { calib = null; showToast(""); return; }
     if (calib) { calibClick(e.clientX, e.clientY); return; }
     setMouse(e.clientX, e.clientY);
     ripples.push({ x: e.clientX, y: e.clientY, t: (performance.now() - startTime) / 1000 });
   });
   window.addEventListener("keydown", (e) => {
+    wakeControls();
     const k = e.key.toLowerCase();
-    if (k === "t") { theme = theme === "dark" ? "paper" : "dark"; localStorage.setItem("ascii-theme", theme); applyTheme(); }
-    if (k === "s") {   // save the current frame
-      const dpr = canvas.width / window.innerWidth;
-      const out = document.createElement("canvas");
-      out.width = Math.round(stage.w * dpr); out.height = Math.round(stage.h * dpr);
-      out.getContext("2d").drawImage(canvas, stage.x * dpr, stage.y * dpr, out.width, out.height, 0, 0, out.width, out.height);
-      const a = document.createElement("a");
-      a.download = "animated-ascii-portrait.png"; a.href = out.toDataURL("image/png"); a.click();
-    }
+    if (k === "t") toggleTheme();
+    if (k === "s") saveFrame();
     if (k === "r") startTime = performance.now();
     if (k === "d") debug = !debug;
     if (k === "c") startCalib();
     if (k === "escape" && calib) { calib = null; showToast(""); }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !rafId) rafId = requestAnimationFrame(frame);
   });
   let resizeTimer;
   window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
@@ -839,5 +895,5 @@
   build();   // size the canvas right away, even before a photo is chosen
   if (window.PORTRAIT_SRC) load(window.PORTRAIT_SRC);
   else if (welcome) welcome.hidden = false;   // no photo yet: show the "choose a photo" screen
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 })();
