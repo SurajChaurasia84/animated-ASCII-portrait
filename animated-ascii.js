@@ -75,20 +75,28 @@
     canvas.style.width = W + "px"; canvas.style.height = H + "px";
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     stage = { x: 0, y: 0, w: W, h: H };
-    if (!image) return;
+    if (!image) {
+      bg.h = clamp(Math.round(Math.min(W, H) * 0.028), 14, 20);
+      bg.w = bg.h * CHAR_ASPECT;
+      bg.cols = Math.ceil(stage.w / bg.w); bg.rows = Math.ceil(stage.h / bg.h);
+      bg.skip = new Uint8Array(bg.cols * bg.rows);
+      return;
+    }
 
     // The scene fills the whole window: no bars or frame, the backdrop runs edge to edge.
     stage = { x: 0, y: 0, w: W, h: H };
 
-    // Portrait fills the frame height and runs off the bottom edge, like a film close-up.
+    // Fit the portrait cleanly inside the viewport on all screen sizes and orientations.
     const imgAspect = image.width / image.height;
-    const portraitH = W >= H ? stage.h * (imgAspect > 1 ? 1.0 : 1.1) : Math.min(stage.h * 0.9, (stage.w * 0.96) / imgAspect);
+    const padW = W < 600 ? 0.96 : 0.94;
+    const padH = W < 600 ? 0.90 : 0.92;
+    const portraitH = Math.min(stage.h * padH, (stage.w * padW) / imgAspect);
     rows = clamp(Math.round(portraitH / CHAR_SIZE), 40, 130);   // chunky but detailed characters
     cols = Math.round((rows * imgAspect) / CHAR_ASPECT);
     cellH = portraitH / rows; cellW = cellH * CHAR_ASPECT;
     offsetX = stage.x + (stage.w - cols * cellW) / 2;
-    offsetY = W >= H ? stage.y + stage.h * 0.04 : stage.y + (stage.h - rows * cellH) / 2;
-    mouseRadius = Math.max(100, stage.h * 0.16);
+    offsetY = stage.y + (stage.h - rows * cellH) / 2;
+    mouseRadius = Math.max(100, Math.min(stage.w, stage.h) * 0.16);
 
     // Shrink the photo to one pixel per character and read the pixels.
     const off = document.createElement("canvas");
@@ -217,7 +225,7 @@
 
     // Feather: how many cells each character is from the background (or the photo's edge).
     // Characters near the edge fade out, so the portrait melts into the backdrop.
-    const FEATHER = Math.round(60 / cellH);   // ~60px soft edge, whatever the character size
+    const FEATHER = clamp(Math.round(60 / cellH), 2, Math.max(2, Math.floor(Math.min(cols, rows) * 0.14)));   // ~60px soft edge, capped on small screens
     const dist = new Float32Array(cols * rows).fill(FEATHER);
     const queue = [];
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
@@ -391,12 +399,18 @@
     ctx.beginPath(); ctx.rect(S.x, S.y, S.w, S.h); ctx.clip();
     ctx.fillStyle = dark ? "#050505" : "#f2f2f2";
     ctx.fillRect(S.x, S.y, S.w, S.h);
-    if (!cells.length) { ctx.restore(); return; }
 
     // Smooth mouse: glide toward the pointer, fade in/out.
     mouse.sx += (mouse.x - mouse.sx) * 0.14;
     mouse.sy += (mouse.y - mouse.sy) * 0.14;
     mouse.presence += ((mouse.active ? 1 : 0) - mouse.presence) * 0.06;
+
+    if (!cells.length) {
+      drawLandingScene(t, motion, dark);
+      drawLens(t, dark);
+      ctx.restore();
+      return;
+    }
 
     drawBackdrop(t, motion, dark);
 
@@ -576,6 +590,73 @@
     ctx.restore();
   }
 
+  // Landing page backdrop: animated gradient aura with interactive ASCII characters.
+  function drawLandingScene(t, motion, dark) {
+    const S = stage;
+    const tm = t * motion;
+    const fade = smooth(0, 1.2, t);
+
+    // Soft drifting radial gradient blobs behind the ASCII field.
+    const g1x = S.w * (0.3 + 0.12 * Math.sin(tm * 0.25));
+    const g1y = S.h * (0.35 + 0.1 * Math.cos(tm * 0.2));
+    const r1 = Math.max(S.w, S.h) * 0.65;
+    const aura1 = ctx.createRadialGradient(g1x, g1y, 0, g1x, g1y, r1);
+    aura1.addColorStop(0, dark ? "rgba(56, 189, 248, 0.16)" : "rgba(56, 189, 248, 0.22)");
+    aura1.addColorStop(0.5, dark ? "rgba(129, 140, 248, 0.09)" : "rgba(129, 140, 248, 0.12)");
+    aura1.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = aura1;
+    ctx.fillRect(S.x, S.y, S.w, S.h);
+
+    const g2x = S.w * (0.72 + 0.1 * Math.cos(tm * 0.22));
+    const g2y = S.h * (0.68 + 0.12 * Math.sin(tm * 0.18));
+    const aura2 = ctx.createRadialGradient(g2x, g2y, 0, g2x, g2y, r1 * 0.9);
+    aura2.addColorStop(0, dark ? "rgba(244, 114, 182, 0.14)" : "rgba(244, 114, 182, 0.18)");
+    aura2.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = aura2;
+    ctx.fillRect(S.x, S.y, S.w, S.h);
+
+    // Gradient-colored ASCII character field.
+    const LAND_RAMP = " .,:;~-+*=7%8@";
+    const shift = 0.08 * Math.sin(tm * 0.3);
+    const charGrad = ctx.createLinearGradient(0, 0, S.w, S.h);
+    charGrad.addColorStop(0, dark ? "#38bdf8" : "#0284c7");
+    charGrad.addColorStop(clamp(0.5 + shift, 0.2, 0.8), dark ? "#818cf8" : "#6366f1");
+    charGrad.addColorStop(1, dark ? "#f472b6" : "#db2777");
+
+    ctx.font = `${bg.h * 0.95}px ${FONT}`;
+    ctx.textBaseline = "top";
+    ctx.fillStyle = charGrad;
+
+    const mr = Math.min(S.w, S.h) * 0.22;
+    const mr2 = mr * mr;
+    for (let r = 0; r < bg.rows; r++) {
+      for (let c = 0; c < bg.cols; c++) {
+        const px = S.x + c * bg.w, py = S.y + r * bg.h;
+        const n = Math.sin(c * 0.11 + tm * 0.55) + Math.sin(r * 0.16 - tm * 0.4 + c * 0.04) +
+                  Math.sin((c - r) * 0.06 + tm * 0.3);
+        let level = (n + 3) / 6;
+        let boost = 0;
+        if (mouse.presence > 0.01) {
+          const dx = px - mouse.sx, dy = py - mouse.sy, d2 = dx * dx + dy * dy;
+          if (d2 < mr2) boost = (1 - d2 / mr2) * mouse.presence * 0.45;
+        }
+        level = clamp(level * 0.75 + boost, 0, 1);
+        if (level < 0.22) continue;
+        ctx.globalAlpha = fade * clamp((level - 0.22) * (dark ? 0.72 : 0.55) + boost * 0.4, 0, 0.85);
+        const ch = LAND_RAMP[clamp(Math.floor(level * LAND_RAMP.length), 1, LAND_RAMP.length - 1)];
+        ctx.fillText(ch, px, py);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = dark ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.2)";
+    for (const d of dust) {
+      const x = S.x + ((d.x + t * 0.004 * d.s) % 1) * S.w;
+      const y = S.y + ((d.y - t * 0.006 * d.s + 1) % 1) * S.h + Math.sin(t * 0.5 + d.p) * 8;
+      ctx.fillRect(x, y, d.s * 1.8, d.s * 1.8);
+    }
+  }
+
   // Faint drifting ASCII "fog" behind the portrait, brighter inside a beam of light.
   function drawBackdrop(t, motion, dark) {
     const S = stage;
@@ -630,7 +711,8 @@
   // Finishing touches over the whole frame: vignette, film grain, fade from black.
   function drawLens(t, dark) {
     const S = stage, cx = S.x + S.w / 2, cy = S.y + S.h / 2;
-    const vig = ctx.createRadialGradient(cx, cy, S.h * 0.45, cx, cy, S.w * 0.66);
+    const minDim = Math.min(S.w, S.h), maxDim = Math.max(S.w, S.h);
+    const vig = ctx.createRadialGradient(cx, cy, minDim * 0.4, cx, cy, maxDim * 0.72);
     vig.addColorStop(0, "rgba(0,0,0,0)");
     vig.addColorStop(1, dark ? "rgba(0,0,0,0.6)" : "rgba(0,0,0,0.25)");
     ctx.fillStyle = vig;
